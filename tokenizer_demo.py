@@ -13,7 +13,7 @@ token_ids = tokenizer.encode(
 
 deocode_text = tokenizer.decode(
     token_ids,
-    skip_specal_tokens=False
+    skip_special_tokens=False
 )
 
 print(token_ids)
