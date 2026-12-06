@@ -1,0 +1,48 @@
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local vector database
+qdrant_data/
+qdrant_storage/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Model caches
+.cache/
+huggingface_cache/
+models/
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# IDE files
+.idea/
+.vscode/
+.cursor/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Local test documents
+sample.txt
