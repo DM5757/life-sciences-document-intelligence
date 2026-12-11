@@ -1,8 +1,10 @@
 from qdrant_client import QdrantClient
-from qdrant_client.models import VectorParams, Distance, PointStruct
+from qdrant_client.models import VectorParams, Distance, PointStruct, Filter, FieldCondition, MatchValue
 from embeddings import embed_chunks
 from sentence_transformers import SentenceTransformer
 from uuid import uuid4
+from document_identity import calculate_document_id
+
 
 def create_vector_store(client):
     if client.collection_exists(collection_name="medical_documents"):
@@ -18,7 +20,28 @@ def create_vector_store(client):
 
     return client
 
-def store_chunks(chunks: list[dict], client, embeddings: list[list[float]], filename: str)->None:
+def document_exists(client, document_id :str)->bool:
+
+    document_filter = Filter(
+        must = [
+            FieldCondition(
+                key = "document_id",
+                match = MatchValue(value=document_id)
+            )
+        ]
+    )
+
+    points, _ = client.scroll(
+        collection_name = "medical_documents",
+        scroll_filter = document_filter,
+        limit = 1,
+        with_payload = False,
+        with_vectors = False
+    )
+
+    return bool(points)
+
+def store_chunks(document_id: str, chunks: list[dict], client, embeddings: list[list[float]], filename: str)->None:
 
     if len(chunks) != len(embeddings):
         raise ValueError("Chunks and embeddings must have the same length")
@@ -33,7 +56,7 @@ def store_chunks(chunks: list[dict], client, embeddings: list[list[float]], file
         point = PointStruct(
             id=point_id,
             vector=embeddings[i],
-            payload={"text" : chunk["text"], "page" : chunk["page"], "chunk_index" : chunk["chunk_index"], "filename" : filename}
+            payload={"document_id": document_id, "text" : chunk["text"], "page" : chunk["page"], "chunk_index" : chunk["chunk_index"], "filename" : filename}
         )
 
         points.append(point)
@@ -92,7 +115,16 @@ def main():
         test_texts = [chunk["text"] for chunk in test_chunks]
         embeddings = embed_chunks(test_texts, model)
 
-        store_chunks(test_chunks, client, embeddings, "research.pdf")
+        content = "\n".join(test_texts).encode("utf-8")
+        document_id = calculate_document_id(content)
+
+        store_chunks(
+            document_id,
+            test_chunks,
+            client,
+            embeddings,
+            "research.pdf"
+        )
 
     finally:
         client.close()
