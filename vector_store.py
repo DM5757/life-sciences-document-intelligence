@@ -19,7 +19,7 @@ def create_vector_store(client):
     )
 
     return client
-    
+
 def document_exists(client, document_id :str)->bool:
 
     document_filter = Filter(
@@ -30,7 +30,7 @@ def document_exists(client, document_id :str)->bool:
             )
         ]
     )
-    
+
     points, _ = client.scroll(
         collection_name = "medical_documents",
         scroll_filter = document_filter,
@@ -38,7 +38,7 @@ def document_exists(client, document_id :str)->bool:
         with_payload = False,
         with_vectors = False
     )
-    
+
     return bool(points)
 
 def store_chunks(document_id: str, chunks: list[dict], client, embeddings: list[list[float]], filename: str)->None:
