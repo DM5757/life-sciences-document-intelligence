@@ -1,158 +1,231 @@
 # Life Sciences Document Intelligence API
 
-A Python-based document intelligence API for extracting, indexing, and semantically searching medical and life-sciences documents.
+A FastAPI service that ingests PDF and TXT life-sciences documents, embeds them with `BAAI/bge-small-en-v1.5`, stores vectors in local Qdrant, and exposes semantic search with optional document-level filtering and SHA-256 deduplication.
 
-Built with **FastAPI**, **Sentence Transformers**, **BGE-small embeddings**, and **Qdrant**.
+Independently developed as a practical document-intelligence backend focused on ingestion quality, retrieval APIs, and local deployability.
 
-## Overview
+## Practical use case
 
-This project enables users to upload PDF or TXT documents, automatically process their contents, and retrieve relevant passages using natural-language queries.
-
-Unlike keyword-based search, semantic retrieval compares vector representations of text to identify conceptually related information.
-
-The current MVP focuses on document ingestion and retrieval. LLM-generated answers and full RAG capabilities are planned as future extensions.
+Researchers and engineers can upload clinical or medical research files and query them in natural language. The API returns ranked passages with filename, page, chunk index, and document ID metadata suitable for downstream RAG or review workflows.
 
 ## Features
 
-- PDF and TXT document ingestion
-- Text extraction with PyMuPDF
-- Page-aware document chunking
-- Fixed-character, sentence-aware, and token-aware chunking implementations
-- Semantic embeddings using `BAAI/bge-small-en-v1.5`
-- Persistent vector storage using local Qdrant
-- Cosine-similarity retrieval
-- Source metadata including filename, page number, and chunk index
-- REST API with automatic Swagger documentation
+- PDF and TXT upload with UTF-8 validation and malformed-PDF handling
+- Page-aware fixed-character chunking
+- Normalized SentenceTransformers embeddings (`BAAI/bge-small-en-v1.5`, 384-d)
+- Persistent local Qdrant vector storage
+- Global semantic search and SHA-256 document-filtered search
+- SHA-256 document identity with duplicate-ingestion prevention
+- Document listing, retrieval, and deletion by document ID
+- Configurable upload-size limits and chunking via environment variables
+- Health endpoint with model and collection metadata
+- Unit tests, Qdrant integration tests, Ruff linting, and GitHub Actions CI
+- Docker and Docker Compose packaging
 
-## Tech Stack
+## Technology stack
 
-| Component | Technology |
+| Layer | Technology |
 |---|---|
-| API | FastAPI, Pydantic |
-| Language | Python |
-| PDF extraction | PyMuPDF |
+| API | FastAPI, Pydantic, Uvicorn |
+| Extraction | PyMuPDF |
 | Embeddings | Sentence Transformers, BGE-small |
-| Vector database | Qdrant |
-| Similarity metric | Cosine similarity |
-| API documentation | Swagger UI |
+| Vector store | Qdrant (embedded local path) |
+| Quality | Pytest, Ruff, GitHub Actions |
+| Packaging | Docker, Docker Compose |
 
 ## Architecture
 
-**Document ingestion**
+```mermaid
+flowchart LR
+    A[PDF / TXT upload] --> B[Extract pages]
+    B --> C[Chunk text]
+    C --> D[Embed with BGE-small]
+    D --> E[Qdrant upsert]
+    F[Search query] --> G[Embed query]
+    G --> H[Qdrant similarity search]
+    H --> I[Ranked passages + metadata]
+    E --> H
+```
 
-`PDF/TXT → Text Extraction → Chunking → Embeddings → Qdrant`
+Ingestion and embedding run in a thread pool so FastAPI’s event loop stays responsive.
 
-**Semantic retrieval**
+## Project layout
 
-`User Query → Query Embedding → Qdrant Vector Search → Ranked Passages`
+| Path | Role |
+|---|---|
+| `main.py` | FastAPI routes and lifespan wiring |
+| `ingestion.py` | Extract → chunk → embed → store pipeline |
+| `vector_store.py` | Qdrant collection, search, list, delete |
+| `extraction.py` | PDF/TXT page extraction |
+| `chunking.py` | Chunking helpers |
+| `embeddings.py` | Embedding wrapper |
+| `document_identity.py` | SHA-256 document IDs |
+| `config.py` | Environment-backed settings |
 
-The embedding model produces 384-dimensional vectors. Document embeddings are generated during ingestion and stored in Qdrant for subsequent retrieval.
-
-## Getting Started
-
-### 1. Clone the repository
+## Installation
 
 ```bash
 git clone https://github.com/DM5757/life-sciences-document-intelligence.git
 cd life-sciences-document-intelligence
-```
-
-### 2. Create a virtual environment
-
-```bash
 python -m venv .venv
 ```
 
-Activate it on Windows PowerShell:
+Windows PowerShell:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
-```
-
-### 3. Install dependencies
-
-```bash
+python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
+Copy-Item .env.example .env
 ```
 
-The embedding model will be downloaded automatically when first initialized.
+The embedding model downloads automatically on first startup (or during the Docker image build).
 
-### 4. Start the API
+## Local development
 
-```bash
-uvicorn main:app --port 8000
+```powershell
+uvicorn main:app --host 127.0.0.1 --port 8000
 ```
 
-Open the interactive API documentation:
+- API: `http://127.0.0.1:8000`
+- Swagger UI: `http://127.0.0.1:8000/docs`
+- Health: `http://127.0.0.1:8000/health`
 
-`http://127.0.0.1:8000/docs`
+No separate Qdrant server is required. Embedded Qdrant stores data under `QDRANT_PATH` (default `./qdrant_data`).
 
-## API Endpoints
+## Docker
 
-### POST /upload
+```powershell
+Copy-Item .env.example .env
+docker compose up --build
+```
 
-Uploads and indexes a PDF or TXT document.
+Persistent volumes keep Qdrant data and the Hugging Face model cache between restarts.
 
-Example response:
+## API reference
+
+### `GET /health`
+
+Returns service status and runtime configuration.
 
 ```json
 {
+  "status": "ok",
+  "model": "BAAI/bge-small-en-v1.5",
+  "collection": "medical_documents",
+  "qdrant_path": "./qdrant_data"
+}
+```
+
+### `POST /upload`
+
+Multipart form field: `file` (`.pdf` or `.txt`).
+
+Example indexed response:
+
+```json
+{
+  "document_id": "a3f1...64-char-sha256...",
   "filename": "research.pdf",
+  "status": "indexed",
   "pages": 20,
   "chunks_stored": 52
 }
 ```
 
-### POST /search
+Duplicate upload of identical bytes:
 
-Performs semantic similarity search over previously indexed documents.
+```json
+{
+  "document_id": "a3f1...",
+  "filename": "research.pdf",
+  "status": "already_exists",
+  "pages": null,
+  "chunks_stored": 0
+}
+```
 
-Example request:
+### `POST /search`
 
 ```json
 {
   "query": "Can a participant withdraw from medical research?",
-  "top_k": 3
+  "top_k": 3,
+  "document_id": null
 }
 ```
 
-Search results include the original passage, similarity score, filename, page number, and chunk index.
+`document_id` is optional. When provided, it must be a 64-character SHA-256 hex digest and the document must already exist.
 
-### GET /health
+### `GET /documents`
 
-Basic application health endpoint.
+Lists indexed documents with `document_id`, `filename`, and `chunk_count`.
 
-The project also retains experimental in-memory document CRUD endpoints, which are separate from the persistent Qdrant document index.
+### `GET /documents/{document_id}`
 
-## MVP Validation
+Returns metadata for one document.
 
-The ingestion and retrieval pipeline was tested using a 20-page medical research information brochure.
+### `DELETE /documents/{document_id}`
 
-The PDF was successfully processed into 52 chunks. Semantic queries retrieved relevant passages covering informed consent, research methodology, and medication development, with page-level metadata.
+Deletes all chunks for that document ID.
 
-These are functional validation results, not a formal measurement of Recall@k, MRR, or retrieval accuracy.
+## Example requests (PowerShell)
 
-## Current Limitations
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health
 
-- No LLM-generated answers
-- No OCR for scanned, image-only PDF pages
-- Repeated uploads may create duplicate indexed chunks
-- No document-level search filtering
-- Fixed-character chunking is used by the ingestion pipeline
-- Authentication, upload-size limits, and production deployment are not yet implemented
-- The in-memory document CRUD endpoints are separate from Qdrant storage
+Invoke-RestMethod `
+  -Method Post `
+  -Uri http://127.0.0.1:8000/upload `
+  -Form @{ file = Get-Item .\research.pdf }
 
-## Roadmap
+Invoke-RestMethod `
+  -Method Post `
+  -Uri http://127.0.0.1:8000/search `
+  -ContentType "application/json" `
+  -Body '{"query":"informed consent","top_k":3}'
+```
 
-- Improve document identification and deduplication
-- Compare chunking strategies using retrieval evaluation metrics
-- Add document-specific filtering
-- Implement retrieval-augmented answer generation
-- Add source-grounded answers and citations
-- Introduce automated tests and deployment configuration
+## Testing
 
-## Project Status
+```powershell
+ruff check .
+ruff format --check .
+pytest
+```
 
-**Version:** MVP v0.1.0 (local semantic retrieval)
+Integration tests create isolated temporary Qdrant directories and load the real embedding model. First runs may download model weights.
 
-Developed as a hands-on AI engineering project with a focus on understanding the underlying implementation of document processing, embeddings, vector databases, and semantic search.
+## Configuration
+
+Copy `.env.example` to `.env`. Important variables:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `QDRANT_PATH` | `./qdrant_data` | Local vector storage directory |
+| `COLLECTION_NAME` | `medical_documents` | Qdrant collection |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | SentenceTransformers model |
+| `EMBEDDING_DIM` | `384` | Vector size |
+| `MAX_UPLOAD_BYTES` | `10485760` | Upload size limit (10 MB) |
+| `CHUNK_SIZE` | `500` | Characters per chunk |
+| `CHUNK_OVERLAP` | `100` | Character overlap |
+
+## Deployment considerations
+
+- Prefer a machine with enough disk for model cache and Qdrant storage.
+- Mount `qdrant_data` and Hugging Face cache as persistent volumes.
+- Place a reverse proxy (nginx/Caddy) in front for TLS if exposing beyond localhost.
+- This API does not include authentication; add a gateway or auth layer before public exposure.
+- First cold start downloads the embedding model unless baked into the Docker image.
+
+## Known limitations
+
+- No OCR for scanned image-only PDFs
+- No LLM answer generation (retrieval only)
+- Document listing scans collection payloads (fine for local/MVP scale)
+- Fixed-character chunking is used by the production ingestion path
+- Cosine similarity scores are useful for ranking, not calibrated probabilities
+
+## License
+
+Use and adapt for portfolio and learning purposes unless a separate license file is added.
