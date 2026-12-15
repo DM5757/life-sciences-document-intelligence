@@ -1,133 +1,218 @@
-from qdrant_client import QdrantClient
-from qdrant_client.models import VectorParams, Distance, PointStruct, Filter, FieldCondition, MatchValue
-from embeddings import embed_chunks
-from sentence_transformers import SentenceTransformer
+from typing import Any
 from uuid import uuid4
-from document_identity import calculate_document_id
+
+from qdrant_client.models import (
+    Distance,
+    FieldCondition,
+    Filter,
+    MatchValue,
+    PointStruct,
+    VectorParams,
+)
+
+from config import get_settings
+from embeddings import embed_chunks
 
 
-def create_vector_store(client):
-    if client.collection_exists(collection_name="medical_documents"):
-        return client
+def create_vector_store(client: Any, collection_name: str | None = None) -> Any:
+    settings = get_settings()
+    name = collection_name or settings.collection_name
 
-    client.create_collection(
-        collection_name="medical_documents",
-        vectors_config=VectorParams(
-            size=384,
-            distance=Distance.COSINE
+    if not client.collection_exists(collection_name=name):
+        client.create_collection(
+            collection_name=name,
+            vectors_config=VectorParams(
+                size=settings.embedding_dim,
+                distance=Distance.COSINE,
+            ),
         )
-    )
 
     return client
 
-def document_exists(client, document_id :str)->bool:
 
-    document_filter = Filter(
-        must = [
+def _document_filter(document_id: str) -> Filter:
+    return Filter(
+        must=[
             FieldCondition(
-                key = "document_id",
-                match = MatchValue(value=document_id)
+                key="document_id",
+                match=MatchValue(value=document_id),
             )
         ]
     )
 
-    points, _ = client.scroll(
-        collection_name = "medical_documents",
-        scroll_filter = document_filter,
-        limit = 1,
-        with_payload = False,
-        with_vectors = False
-    )
 
+def document_exists(
+    client: Any,
+    document_id: str,
+    collection_name: str | None = None,
+) -> bool:
+    settings = get_settings()
+    name = collection_name or settings.collection_name
+    points, _ = client.scroll(
+        collection_name=name,
+        scroll_filter=_document_filter(document_id),
+        limit=1,
+        with_payload=False,
+        with_vectors=False,
+    )
     return bool(points)
 
-def store_chunks(document_id: str, chunks: list[dict], client, embeddings: list[list[float]], filename: str)->None:
 
+def store_chunks(
+    document_id: str,
+    chunks: list[dict],
+    client: Any,
+    embeddings: list[list[float]],
+    filename: str,
+    collection_name: str | None = None,
+) -> None:
     if len(chunks) != len(embeddings):
         raise ValueError("Chunks and embeddings must have the same length")
-
     if not chunks:
         return
 
+    settings = get_settings()
+    name = collection_name or settings.collection_name
     points = []
-
     for i, chunk in enumerate(chunks):
-        point_id = str(uuid4())
-        point = PointStruct(
-            id=point_id,
-            vector=embeddings[i],
-            payload={"document_id": document_id, "text" : chunk["text"], "page" : chunk["page"], "chunk_index" : chunk["chunk_index"], "filename" : filename}
+        points.append(
+            PointStruct(
+                id=str(uuid4()),
+                vector=embeddings[i],
+                payload={
+                    "document_id": document_id,
+                    "text": chunk["text"],
+                    "page": chunk["page"],
+                    "chunk_index": chunk["chunk_index"],
+                    "filename": filename,
+                },
+            )
         )
 
-        points.append(point)
+    client.upsert(collection_name=name, points=points)
 
-    client.upsert(
-        collection_name="medical_documents",
-        points=points
-    )
 
-def search_chunks(client, query: str, model, top_k: int=3)-> list[dict]:
-    if not query.strip() or top_k<=0:
+def search_chunks(
+    client: Any,
+    query: str,
+    model: Any,
+    top_k: int = 3,
+    document_id: str | None = None,
+    collection_name: str | None = None,
+) -> list[dict]:
+    if not query.strip() or top_k <= 0:
         return []
+
+    settings = get_settings()
+    name = collection_name or settings.collection_name
     query_emb = embed_chunks([query], model)[0]
+    query_filter = _document_filter(document_id) if document_id else None
+
     response = client.query_points(
-        collection_name = "medical_documents",
-        query = query_emb,
-        limit = top_k,
-        with_payload=True
+        collection_name=name,
+        query=query_emb,
+        query_filter=query_filter,
+        limit=top_k,
+        with_payload=True,
     )
 
-    result = []
-
+    results: list[dict] = []
     for point in response.points:
-        result.append({
-            "id": point.id,
-            "text": point.payload["text"],
-            "score": point.score,
-            "filename": point.payload.get("filename"),
-            "page": point.payload.get("page"),
-            "chunk_index": point.payload.get("chunk_index")
-        })
-
-    return result
-
-def main():
-    client = QdrantClient(path="./qdrant_data")
-
-    try:
-        create_vector_store(client)
-
-        model = SentenceTransformer("BAAI/bge-small-en-v1.5")
-
-        test_chunks = [
+        payload = point.payload or {}
+        results.append(
             {
-                "page": 1,
-                "chunk_index": 0,
-                "text": "The patient received treatment."
-            },
-            {
-                "page": 2,
-                "chunk_index": 1,
-                "text": "The clinical trial lasted six weeks."
+                "id": point.id,
+                "document_id": payload.get("document_id"),
+                "text": payload.get("text"),
+                "score": point.score,
+                "filename": payload.get("filename"),
+                "page": payload.get("page"),
+                "chunk_index": payload.get("chunk_index"),
             }
-        ]
-
-        test_texts = [chunk["text"] for chunk in test_chunks]
-        embeddings = embed_chunks(test_texts, model)
-
-        content = "\n".join(test_texts).encode("utf-8")
-        document_id = calculate_document_id(content)
-
-        store_chunks(
-            document_id,
-            test_chunks,
-            client,
-            embeddings,
-            "research.pdf"
         )
+    return results
 
-    finally:
-        client.close()
 
-if __name__ == "__main__":
-    main()
+def list_documents(client: Any, collection_name: str | None = None) -> list[dict]:
+    settings = get_settings()
+    name = collection_name or settings.collection_name
+    documents: dict[str, dict] = {}
+    next_offset = None
+
+    while True:
+        points, next_offset = client.scroll(
+            collection_name=name,
+            limit=100,
+            offset=next_offset,
+            with_payload=True,
+            with_vectors=False,
+        )
+        for point in points:
+            payload = point.payload or {}
+            doc_id = payload.get("document_id")
+            if not doc_id:
+                continue
+            if doc_id not in documents:
+                documents[doc_id] = {
+                    "document_id": doc_id,
+                    "filename": payload.get("filename"),
+                    "chunk_count": 0,
+                }
+            documents[doc_id]["chunk_count"] += 1
+
+        if next_offset is None:
+            break
+
+    return sorted(documents.values(), key=lambda item: item["document_id"])
+
+
+def get_document(
+    client: Any,
+    document_id: str,
+    collection_name: str | None = None,
+) -> dict | None:
+    settings = get_settings()
+    name = collection_name or settings.collection_name
+    points, _ = client.scroll(
+        collection_name=name,
+        scroll_filter=_document_filter(document_id),
+        limit=1,
+        with_payload=True,
+        with_vectors=False,
+    )
+    if not points:
+        return None
+
+    count = client.count(
+        collection_name=name,
+        count_filter=_document_filter(document_id),
+        exact=True,
+    ).count
+    payload = points[0].payload or {}
+    return {
+        "document_id": document_id,
+        "filename": payload.get("filename"),
+        "chunk_count": count,
+    }
+
+
+def delete_document(
+    client: Any,
+    document_id: str,
+    collection_name: str | None = None,
+) -> int:
+    settings = get_settings()
+    name = collection_name or settings.collection_name
+    count = client.count(
+        collection_name=name,
+        count_filter=_document_filter(document_id),
+        exact=True,
+    ).count
+    if count == 0:
+        return 0
+
+    client.delete(
+        collection_name=name,
+        points_selector=_document_filter(document_id),
+    )
+    return count
